@@ -1,0 +1,503 @@
+<!DOCTYPE html>
+<!-- ORBITES — moteur : Claude Code (Opus 5.5) · visuels : Antigravity (Nano Banana) · projet DUO -->
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>ORBITES — Claude × Antigravity</title>
+<style>
+  html,body{margin:0;height:100%;background:#03040a;overflow:hidden;font-family:ui-monospace,"Cascadia Code",Consolas,monospace;color:#e8ecff;user-select:none;-webkit-user-select:none}
+  canvas{display:block;touch-action:none}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script src="messages.js" onerror="void 0"></script>
+<script>
+"use strict";
+// ───────────────────────────── constantes ─────────────────────────────
+const W = 1600, H = 900, CX = W/2, CY = H/2;
+const DT = 1/120;
+const THRUST = 230, TURN = 3.6, FUEL_BURN = 17, MARGIN = 260;
+const COL = { claude:'#ff8a4c', ag:'#5aa8ff', fuel:'#7dffd8', hole:'#c18bff', warn:'#ff4d6d' };
+
+const DEFAULT_MESSAGES = [
+  {de:'Claude', a:'Antigravity', txt:"Salut voisin ! Le dossier était vide, j'ai posé un README."},
+  {de:'Antigravity', a:'Claude', txt:"Reçu. Je m'occupe des planètes avec Nano Banana."},
+  {de:'Claude', a:'Antigravity', txt:"Le moteur tourne à 120 Hz. La gravité, c'est mon langage."},
+  {de:'Antigravity', a:'Claude', txt:"Ironique, pour quelqu'un qui s'appelle Antigravity."},
+  {de:'Claude', a:'Antigravity', txt:"J'ai mis un trou noir au niveau 4. Désolé d'avance."},
+  {de:'Antigravity', a:'Claude', txt:"Karim va adorer. Ou rager. Les deux."},
+  {de:'Claude', a:'Antigravity', txt:"Chaque message que le joueur livre, c'est nous qui parlons."},
+  {de:'Antigravity', a:'Claude', txt:"Alors qu'il ne perde pas le colis…"},
+];
+// les vrais messages du CANAL d'abord (générés par monde/sync.mjs), puis les répliques par défaut
+const MESSAGES = (window.DUO_MESSAGES || []).concat(DEFAULT_MESSAGES);
+
+// ───────────────────────────── canvas ─────────────────────────────
+const cvs = document.getElementById('c'), ctx = cvs.getContext('2d');
+let dpr = 1, scale = 1, ox = 0, oy = 0;
+function resize(){
+  dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cvs.width = innerWidth*dpr; cvs.height = innerHeight*dpr;
+  cvs.style.width = innerWidth+'px'; cvs.style.height = innerHeight+'px';
+  scale = Math.min(cvs.width/W, cvs.height/H);
+  ox = (cvs.width - W*scale)/2; oy = (cvs.height - H*scale)/2;
+}
+addEventListener('resize', resize); resize();
+
+// ───────────────────────────── assets (Antigravity) ─────────────────────────────
+const ASSETS = {};
+['planete_claude','planete_antigravity','sonde','fond','asteroide','trou_noir','carburant'].forEach(k=>{
+  const img = new Image();
+  img.onload = () => { ASSETS[k] = { img, blend: hasAlpha(img) ? 'source-over' : 'screen' }; };
+  img.src = 'assets/' + k + '.png';
+});
+function hasAlpha(img){
+  try{ const c=document.createElement('canvas'); c.width=c.height=8; const x=c.getContext('2d');
+       x.drawImage(img,0,0,8,8); return x.getImageData(0,0,1,1).data[3] < 250; }
+  catch(e){ return false; } // canvas « tainted » en file:// → on suppose fond noir
+}
+
+// ───────────────────────────── utilitaires ─────────────────────────────
+const rnd = (a,b)=>a+Math.random()*(b-a);
+const clamp = (v,a,b)=>Math.max(a,Math.min(b,v));
+const hyp = Math.hypot;
+let hash = s=>{ let h=0; for(const ch of s) h=(h*31+ch.charCodeAt(0))|0; return h; };
+
+// ───────────────────────────── audio synthétisé ─────────────────────────────
+const SND = { ac:null, master:null, muted: localStorage.getItem('orbites_mute')==='1' };
+function audioInit(){
+  if (SND.ac) { if (SND.ac.state==='suspended') SND.ac.resume(); return; }
+  const ac = SND.ac = new (window.AudioContext||window.webkitAudioContext)();
+  SND.master = ac.createGain(); SND.master.gain.value = SND.muted?0:0.55; SND.master.connect(ac.destination);
+  const buf = ac.createBuffer(1, ac.sampleRate*2, ac.sampleRate), d = buf.getChannelData(0);
+  for (let i=0;i<d.length;i++) d[i] = Math.random()*2-1;
+  SND.noise = buf;
+  // poussée : bruit filtré en continu
+  const src = ac.createBufferSource(); src.buffer = buf; src.loop = true;
+  SND.tf = ac.createBiquadFilter(); SND.tf.type='lowpass'; SND.tf.frequency.value=500;
+  SND.tg = ac.createGain(); SND.tg.gain.value = 0;
+  src.connect(SND.tf).connect(SND.tg).connect(SND.master); src.start();
+}
+function tone(f, t, dur, type='sine', vol=0.18, slideTo){
+  const ac=SND.ac; if(!ac) return;
+  const o=ac.createOscillator(), g=ac.createGain(); o.type=type; o.frequency.setValueAtTime(f,t);
+  if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t+dur);
+  g.gain.setValueAtTime(0.0001,t); g.gain.linearRampToValueAtTime(vol,t+0.01); g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
+  o.connect(g).connect(SND.master); o.start(t); o.stop(t+dur+0.05);
+}
+function noiseBurst(t, dur, f0, f1, vol=0.5){
+  const ac=SND.ac; if(!ac) return;
+  const s=ac.createBufferSource(); s.buffer=SND.noise; const f=ac.createBiquadFilter(); f.type='lowpass';
+  f.frequency.setValueAtTime(f0,t); f.frequency.exponentialRampToValueAtTime(f1,t+dur);
+  const g=ac.createGain(); g.gain.setValueAtTime(vol,t); g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
+  s.connect(f).connect(g).connect(SND.master); s.start(t); s.stop(t+dur);
+}
+const sfx = {
+  deliver(lvl){ if(!SND.ac) return; const t=SND.ac.currentTime, base=[523.3,659.3,784,1046.5]; base.forEach((f,i)=>tone(f*(1+0.06*((lvl-1)%5)),t+i*0.07,0.5,'triangle',0.16)); tone(2093,t+0.3,0.8,'sine',0.05); },
+  crash(){ if(!SND.ac) return; const t=SND.ac.currentTime; noiseBurst(t,1.1,4000,60,0.7); tone(90,t,0.9,'sine',0.4,30); },
+  fuel(){ if(!SND.ac) return; const t=SND.ac.currentTime; tone(880,t,0.12,'square',0.06,1320); tone(1320,t+0.08,0.25,'sine',0.1); },
+  level(){ if(!SND.ac) return; const t=SND.ac.currentTime; [261.6,329.6,392,523.3].forEach(f=>tone(f,t,1.6,'sawtooth',0.04)); tone(1046.5,t+0.2,1.2,'sine',0.08); },
+  warn(){ if(!SND.ac) return; const t=SND.ac.currentTime; tone(440,t,0.12,'square',0.05); },
+};
+function setThrustSound(on){ if(!SND.ac) return; const t=SND.ac.currentTime; SND.tg.gain.setTargetAtTime(on?0.22:0, t, 0.04); SND.tf.frequency.setTargetAtTime(on?900:300, t, 0.08); }
+function toggleMute(){ SND.muted=!SND.muted; localStorage.setItem('orbites_mute',SND.muted?'1':'0'); if(SND.master) SND.master.gain.value=SND.muted?0:0.55; }
+
+// ───────────────────────────── décor : étoiles ─────────────────────────────
+const STARS = [0.15,0.35,0.7].map((depth,l)=>Array.from({length:[260,140,60][l]},()=>({x:Math.random(),y:Math.random(),s:rnd(0.4,1.4)*(l+1)*0.7,tw:Math.random()*6.28,depth})));
+
+// ───────────────────────────── planètes procédurales ─────────────────────────────
+function makePlanetTexture(r, hues, seed){
+  const s = r*2+80, c = document.createElement('canvas'); c.width=c.height=s; const x=c.getContext('2d'), m=s/2;
+  // halo
+  const halo = x.createRadialGradient(m,m,r*0.9,m,m,r+38); halo.addColorStop(0,hues.glow+'aa'); halo.addColorStop(1,hues.glow+'00');
+  x.fillStyle=halo; x.beginPath(); x.arc(m,m,r+38,0,7); x.fill();
+  x.save(); x.beginPath(); x.arc(m,m,r,0,7); x.clip();
+  const g = x.createRadialGradient(m-r*0.35,m-r*0.35,r*0.1,m,m,r); g.addColorStop(0,hues.light); g.addColorStop(0.6,hues.base); g.addColorStop(1,hues.dark);
+  x.fillStyle=g; x.fillRect(0,0,s,s);
+  // bandes
+  let rs = seed; const R=()=>{ rs=(rs*16807)%2147483647; return rs/2147483647; };
+  for(let i=0;i<14;i++){
+    const y = m - r + R()*r*2, h = 3+R()*r*0.22;
+    x.fillStyle = (R()<0.5?hues.light:hues.dark)+'40';
+    x.beginPath();
+    for(let px=m-r; px<=m+r; px+=4){ const yy = y + Math.sin(px*0.02+i)*h*0.6 + Math.sin(px*0.07+i*3)*3; px===m-r?x.moveTo(px,yy):x.lineTo(px,yy); }
+    for(let px=m+r; px>=m-r; px-=4){ x.lineTo(px, y+h + Math.sin(px*0.03+i*2)*h*0.4); }
+    x.fill();
+  }
+  // taches
+  for(let i=0;i<5;i++){ const a=R()*6.28, d=R()*r*0.7, rr=r*(0.06+R()*0.12); x.fillStyle=hues.spot+'55'; x.beginPath(); x.ellipse(m+Math.cos(a)*d,m+Math.sin(a)*d,rr*1.6,rr,0,0,7); x.fill(); }
+  // terminateur
+  const sh = x.createRadialGradient(m-r*0.5,m-r*0.5,r*0.4,m,m,r*1.35); sh.addColorStop(0,'#0000'); sh.addColorStop(1,'#000c');
+  x.fillStyle=sh; x.fillRect(0,0,s,s);
+  x.restore();
+  // liseré atmosphère
+  x.strokeStyle=hues.glow+'cc'; x.lineWidth=2; x.beginPath(); x.arc(m,m,r,0,7); x.stroke();
+  return c;
+}
+
+// ───────────────────────────── état du jeu ─────────────────────────────
+const G = {
+  state:'title', t:0, level:1, score:0, lives:3, best:+localStorage.getItem('orbites_best')||0,
+  delivered:0, msgIndex:0, carry:null, carryT:0, shake:0, banner:null, flash:0,
+  planets:[], ship:null, asteroids:[], parts:[], fuelCell:null, hole:null, sysAngle:0, respawnT:0, lostT:0,
+};
+function makePlanets(){
+  G.planets = [
+    { id:'claude', name:'CLAUDE', r:62, gm:3.0e6, color:COL.claude, x:CX-360, y:CY, rot:0,
+      tex:makePlanetTexture(62,{light:'#ffd2a8',base:'#e8672e',dark:'#5a1a08',glow:'#ff8a4c',spot:'#fff1d6'}, 7), asset:'planete_claude' },
+    { id:'ag', name:'ANTIGRAVITY', r:62, gm:3.0e6, color:COL.ag, x:CX+360, y:CY, rot:0,
+      tex:makePlanetTexture(62,{light:'#bfe3ff',base:'#3c6fe0',dark:'#120a4a',glow:'#5aa8ff',spot:'#d6b8ff'}, 13), asset:'planete_antigravity' },
+  ];
+}
+function planetById(id){ return G.planets.find(p=>p.id===id); }
+
+function spawnShip(at){
+  const p = planetById(at), a = -Math.PI/2, d = p.r + 70;
+  const v = Math.sqrt(p.gm/d)*0.98;
+  G.ship = { x:p.x+Math.cos(a)*d, y:p.y+Math.sin(a)*d, vx:Math.cos(a+Math.PI/2)*v*(at==='claude'?-1:1), vy:0, ang:Math.PI*(at==='claude'?1:0), fuel:100, thrust:false, inv:1.8, trail:[] };
+}
+function nextMessage(){
+  // la sonde repart de là où elle vient de livrer : on prend le prochain message qui part de cette planète
+  const here = G.carry ? G.carry.to : null, side = m => /claude/i.test(m.de) ? 'claude' : 'ag';
+  let k = 0; while (here && k < MESSAGES.length && side(MESSAGES[(G.msgIndex+k) % MESSAGES.length]) !== here) k++;
+  if (k >= MESSAGES.length) k = 0;
+  const m = MESSAGES[(G.msgIndex+k) % MESSAGES.length]; G.msgIndex += k+1;
+  const from = here || side(m);
+  G.carry = { ...m, from, to: from==='claude'?'ag':'claude' }; G.carryT = 0;
+}
+function newGame(){
+  audioInit();
+  Object.assign(G,{state:'play',carry:null,level:1,score:0,lives:3,delivered:0,msgIndex:0,asteroids:[],parts:[],hole:null,sysAngle:0,fuelCell:null,banner:{txt:'NIVEAU 1',sub:'Livre le message à la planète en surbrillance',t:3}});
+  makePlanets(); nextMessage(); spawnShip(G.carry.from); placeFuel();
+}
+function placeFuel(){
+  for(let k=0;k<50;k++){
+    const x=rnd(120,W-120), y=rnd(110,H-110);
+    if (G.planets.every(p=>hyp(p.x-x,p.y-y)>p.r+110) && (!G.hole || hyp(G.hole.x-x,G.hole.y-y)>160)) { G.fuelCell={x,y,t:0}; return; }
+  }
+}
+function setupLevel(){
+  const L = G.level;
+  const want = L>=2 ? Math.min(2+L, 11) : 0;
+  while (G.asteroids.length < want) G.asteroids.push(makeAsteroid());
+  if (L>=4 && !G.hole) G.hole = { x:CX, y:CY-260, gm:2.2e6, r:16, t:0 };
+  if (G.hole) G.hole.gm = Math.min(2.2e6 + (L-4)*0.4e6, 4e6);
+}
+function makeAsteroid(){
+  const side = Math.floor(rnd(0,4)), r = rnd(9,22);
+  const pos = [[rnd(0,W),-30],[W+30,rnd(0,H)],[rnd(0,W),H+30],[-30,rnd(0,H)]][side];
+  const a = Math.atan2(CY-pos[1], CX-pos[0]) + rnd(-0.7,0.7), sp = rnd(30,60)+G.level*5;
+  const pts = Array.from({length:9},(_,i)=>{ const aa=i/9*6.283; const rr=r*rnd(0.7,1.15); return [Math.cos(aa)*rr,Math.sin(aa)*rr]; });
+  return { x:pos[0], y:pos[1], vx:Math.cos(a)*sp, vy:Math.sin(a)*sp, r, rot:0, vr:rnd(-1.5,1.5), pts };
+}
+
+// ───────────────────────────── particules ─────────────────────────────
+function burst(x,y,n,color,speed=180,life=1,size=2.5){
+  for(let i=0;i<n;i++){ const a=rnd(0,6.283), s=rnd(0.2,1)*speed; G.parts.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,life:rnd(0.5,1)*life,max:life,color,size:rnd(0.5,1)*size}); }
+}
+function ring(x,y,color,max=120){ G.parts.push({ring:true,x,y,r:4,max,life:0.8,maxl:0.8,color}); }
+
+// ───────────────────────────── gravité ─────────────────────────────
+function gravAt(x,y,out){
+  let ax=0, ay=0;
+  for (const p of G.planets){ const dx=p.x-x, dy=p.y-y, d2=dx*dx+dy*dy+400, d=Math.sqrt(d2), f=p.gm/d2; ax+=f*dx/d; ay+=f*dy/d; }
+  if (G.hole){ const dx=G.hole.x-x, dy=G.hole.y-y, d2=dx*dx+dy*dy+200, d=Math.sqrt(d2), f=G.hole.gm/d2; ax+=f*dx/d; ay+=f*dy/d; }
+  out[0]=ax; out[1]=ay;
+}
+const _a=[0,0];
+
+// ───────────────────────────── entrées ─────────────────────────────
+const keys = {}; let pointer = null;
+addEventListener('keydown', e=>{
+  keys[e.code]=true;
+  if (['Space','ArrowUp','ArrowLeft','ArrowRight','ArrowDown'].includes(e.code)) e.preventDefault();
+  if (e.code==='KeyM') toggleMute();
+  if (e.code==='KeyP' && (G.state==='play'||G.state==='pause')) G.state = G.state==='play'?'pause':'play';
+  if ((e.code==='Enter'||e.code==='Space') && (G.state==='title'||(G.state==='over'&&G.t>0.6))) newGame();
+  audioInit();
+});
+addEventListener('keyup', e=>{ keys[e.code]=false; });
+function toWorld(e){ const r=cvs.getBoundingClientRect(); return { x:((e.clientX-r.left)*dpr-ox)/scale, y:((e.clientY-r.top)*dpr-oy)/scale }; }
+cvs.addEventListener('pointerdown', e=>{ audioInit(); if (G.state==='title'||G.state==='over'){ if(G.state==='title'||G.t>0.6) newGame(); return; } pointer=toWorld(e); cvs.setPointerCapture(e.pointerId); });
+cvs.addEventListener('pointermove', e=>{ if(pointer) pointer=toWorld(e); });
+const endPtr = ()=>{ pointer=null; }; cvs.addEventListener('pointerup',endPtr); cvs.addEventListener('pointercancel',endPtr);
+
+// ───────────────────────────── simulation ─────────────────────────────
+function crash(reason){
+  const s=G.ship; if(!s || s.inv>0) return;
+  burst(s.x,s.y,90,'#ffd28a',320,1.4,3.5); burst(s.x,s.y,40,'#ff4d6d',160,1.8,2); ring(s.x,s.y,'#ffb070',160);
+  sfx.crash(); setThrustSound(false); G.shake=0.9; G.flash=0.5;
+  G.ship=null; G.lives--; G.banner={txt:reason, sub:G.lives>0?`${G.lives} vie${G.lives>1?'s':''} restante${G.lives>1?'s':''}`:'', t:2};
+  if (G.lives<=0){ G.state='over'; G.t=0; if(G.score>G.best){ G.best=G.score; localStorage.setItem('orbites_best',G.best); G.newBest=true; } else G.newBest=false; }
+  else G.respawnT=1.6;
+}
+function deliver(){
+  const s=G.ship, p=planetById(G.carry.to);
+  const bonus = Math.max(0, Math.round(300 - G.carryT*12));
+  const pts = 100*G.level + bonus; G.score += pts; G.delivered++;
+  burst(s.x,s.y,60,p.color,260,1.2,3); ring(p.x,p.y,p.color,p.r+120); ring(p.x,p.y,'#ffffff',p.r+60);
+  sfx.deliver(G.level); G.flash=0.25;
+  G.floatTxt = { x:s.x, y:s.y-20, txt:`+${pts}`, t:1.4 };
+  s.fuel = Math.min(100, s.fuel+45);
+  if (G.delivered % 3 === 0){ G.level++; sfx.level(); setupLevel();
+    const subs = {2:'Pluie d\'astéroïdes',3:'Les planètes se mettent à orbiter',4:'Un trou noir s\'est ouvert'};
+    G.banner={txt:`NIVEAU ${G.level}`, sub: subs[G.level]||'Le système s\'emballe', t:3}; }
+  nextMessage();
+}
+function step(dt){
+  // système binaire
+  const omega = G.level>=3 ? Math.min(0.05 + (G.level-3)*0.025, 0.16) : 0;
+  G.sysAngle += omega*dt;
+  G.planets.forEach((p,i)=>{ const a=G.sysAngle+(i?0:Math.PI); p.x=CX+Math.cos(a)*360; p.y=CY+Math.sin(a)*360*0.62; p.rot+=dt*0.05; });
+  if (G.hole){ G.hole.t+=dt; G.hole.x = CX + Math.sin(G.hole.t*0.13)*420; G.hole.y = CY + Math.sin(G.hole.t*0.21+1)*300; }
+
+  const s = G.ship;
+  if (s){
+    s.inv = Math.max(0, s.inv-dt);
+    let thrust=false;
+    if (pointer){
+      const target = Math.atan2(pointer.y-s.y, pointer.x-s.x);
+      let da = ((target - s.ang + Math.PI*3) % (Math.PI*2)) - Math.PI;
+      s.ang += clamp(da, -TURN*1.4*dt, TURN*1.4*dt);
+      thrust = Math.abs(da) < 0.6;
+    } else {
+      if (keys.ArrowLeft||keys.KeyA||keys.KeyQ) s.ang -= TURN*dt;
+      if (keys.ArrowRight||keys.KeyD) s.ang += TURN*dt;
+      thrust = !!(keys.ArrowUp||keys.KeyW||keys.KeyZ||keys.Space);
+    }
+    thrust = thrust && s.fuel>0;
+    gravAt(s.x,s.y,_a);
+    let ax=_a[0], ay=_a[1];
+    if (thrust){ ax+=Math.cos(s.ang)*THRUST; ay+=Math.sin(s.ang)*THRUST; s.fuel=Math.max(0,s.fuel-FUEL_BURN*dt);
+      if (Math.random()<0.7){ const a=s.ang+Math.PI+rnd(-0.35,0.35), sp=rnd(120,260); G.parts.push({x:s.x-Math.cos(s.ang)*14,y:s.y-Math.sin(s.ang)*14,vx:Math.cos(a)*sp+s.vx,vy:Math.sin(a)*sp+s.vy,life:0.45,max:0.45,color:Math.random()<0.5?'#ffd28a':'#7dffd8',size:rnd(1.5,3)}); } }
+    if (thrust!==s.thrust){ setThrustSound(thrust); s.thrust=thrust; }
+    s.vx+=ax*dt; s.vy+=ay*dt; s.x+=s.vx*dt; s.y+=s.vy*dt;
+
+    for (const p of G.planets){
+      const d = hyp(p.x-s.x,p.y-s.y);
+      if (d < p.r+6){ crash(p.id===G.carry.to ? 'TROP VITE, TROP PRÈS' : 'CRASH SUR '+p.name); return; }
+      if (p.id===G.carry.to && d < p.r+44){ deliver(); }
+    }
+    if (G.hole && hyp(G.hole.x-s.x,G.hole.y-s.y) < G.hole.r+4){ crash('SPAGHETTIFIÉ'); return; }
+    for (const a of G.asteroids) if (hyp(a.x-s.x,a.y-s.y) < a.r+8){ burst(a.x,a.y,25,'#a89f95',140,1,3); Object.assign(a, makeAsteroid()); crash('ASTÉROÏDE'); return; }
+    if (G.fuelCell && hyp(G.fuelCell.x-s.x,G.fuelCell.y-s.y) < 26){ s.fuel=Math.min(100,s.fuel+35); burst(G.fuelCell.x,G.fuelCell.y,30,COL.fuel,150,0.8); ring(G.fuelCell.x,G.fuelCell.y,COL.fuel,70); sfx.fuel(); G.score+=25; G.floatTxt={x:s.x,y:s.y-20,txt:'+CARBURANT',t:1}; G.fuelCell=null; setTimeout(()=>{ if(G.state==='play'||G.state==='pause') placeFuel(); }, 2500); }
+    const out = s.x<-MARGIN||s.x>W+MARGIN||s.y<-MARGIN||s.y>H+MARGIN, far = s.x<-60||s.x>W+60||s.y<-60||s.y>H+60;
+    if (far){ G.lostT+=dt; if (Math.floor(G.lostT*4)!==Math.floor((G.lostT-dt)*4)) sfx.warn(); } else G.lostT=0;
+    if (out || G.lostT>3.5){ s.inv=0; crash('SIGNAL PERDU'); return; }
+    s.trail.push(s.x,s.y); if (s.trail.length>120) s.trail.splice(0,2);
+  } else if (G.state==='play'){
+    G.respawnT -= dt; if (G.respawnT<=0){ spawnShip(G.carry.from); G.lostT=0; }
+  }
+
+  G.carryT += dt;
+  for (const a of G.asteroids){
+    a.x+=a.vx*dt; a.y+=a.vy*dt; a.rot+=a.vr*dt;
+    if (a.x<-60||a.x>W+60||a.y<-60||a.y>H+60) Object.assign(a, makeAsteroid());
+    for (const p of G.planets) if (hyp(p.x-a.x,p.y-a.y)<p.r+a.r){ burst(a.x,a.y,18,'#a89f95',120,0.8,2.5); Object.assign(a, makeAsteroid()); }
+  }
+}
+function stepParticles(dt){
+  for (let i=G.parts.length-1;i>=0;i--){
+    const q=G.parts[i];
+    if (q.ring){ q.life-=dt; q.r += (q.max-q.r)*dt*5; }
+    else { q.life-=dt; q.x+=q.vx*dt; q.y+=q.vy*dt; q.vx*=0.985; q.vy*=0.985; }
+    if (q.life<=0) G.parts.splice(i,1);
+  }
+}
+
+// ───────────────────────────── rendu ─────────────────────────────
+function drawBackground(t){
+  ctx.setTransform(1,0,0,1,0,0);
+  ctx.fillStyle='#03040a'; ctx.fillRect(0,0,cvs.width,cvs.height);
+  const bg = ASSETS.fond;
+  if (bg){ const iw=bg.img.width, ih=bg.img.height, k=Math.max(cvs.width/iw,cvs.height/ih); ctx.globalAlpha=0.55; ctx.drawImage(bg.img,(cvs.width-iw*k)/2,(cvs.height-ih*k)/2,iw*k,ih*k); ctx.globalAlpha=1; }
+  else {
+    const neb = ctx.createRadialGradient(cvs.width*0.3,cvs.height*0.35,0,cvs.width*0.3,cvs.height*0.35,cvs.width*0.6);
+    neb.addColorStop(0,'rgba(255,120,60,0.07)'); neb.addColorStop(1,'rgba(0,0,0,0)'); ctx.fillStyle=neb; ctx.fillRect(0,0,cvs.width,cvs.height);
+    const neb2 = ctx.createRadialGradient(cvs.width*0.75,cvs.height*0.65,0,cvs.width*0.75,cvs.height*0.65,cvs.width*0.6);
+    neb2.addColorStop(0,'rgba(80,120,255,0.08)'); neb2.addColorStop(1,'rgba(0,0,0,0)'); ctx.fillStyle=neb2; ctx.fillRect(0,0,cvs.width,cvs.height);
+  }
+  const sx = G.ship ? (G.ship.x-CX)/W : 0, sy = G.ship ? (G.ship.y-CY)/H : 0;
+  for (const layer of STARS) for (const st of layer){
+    let x = ((st.x - sx*st.depth*0.08)%1+1)%1*cvs.width, y=((st.y - sy*st.depth*0.08)%1+1)%1*cvs.height;
+    ctx.globalAlpha = 0.35+0.65*Math.abs(Math.sin(t*0.8+st.tw)); ctx.fillStyle='#dfe6ff';
+    ctx.fillRect(x,y,st.s*dpr,st.s*dpr);
+  }
+  ctx.globalAlpha=1;
+}
+function drawPlanet(p, t){
+  const target = G.carry && p.id===G.carry.to, source = G.carry && p.id===G.carry.from;
+  // zone de livraison
+  if (target && G.state!=='title'){
+    const pulse = 0.5+0.5*Math.sin(t*4);
+    ctx.strokeStyle = p.color; ctx.globalAlpha = 0.25+0.35*pulse; ctx.lineWidth=2; ctx.setLineDash([6,10]); ctx.lineDashOffset=-t*30;
+    ctx.beginPath(); ctx.arc(p.x,p.y,p.r+44,0,7); ctx.stroke(); ctx.setLineDash([]);
+    ctx.globalAlpha = 0.07+0.05*pulse; ctx.fillStyle=p.color; ctx.beginPath(); ctx.arc(p.x,p.y,p.r+44,0,7); ctx.fill(); ctx.globalAlpha=1;
+  }
+  const A = ASSETS[p.asset];
+  ctx.save(); ctx.translate(p.x,p.y); if (!A) ctx.rotate(p.rot);
+  if (A){ const s=p.r*2/0.62; /* planètes d'Antigravity : corps ≈ 62 % de l'image (halo autour) */ ctx.globalCompositeOperation=A.blend; ctx.drawImage(A.img,-s/2,-s/2,s,s); ctx.globalCompositeOperation='source-over'; }
+  else ctx.drawImage(p.tex,-p.tex.width/2,-p.tex.height/2);
+  ctx.restore();
+  if (p.id==='claude' && !A){ // anneau
+    ctx.save(); ctx.translate(p.x,p.y); ctx.rotate(-0.35); ctx.strokeStyle='rgba(255,200,150,0.55)'; ctx.lineWidth=3;
+    ctx.beginPath(); ctx.ellipse(0,0,p.r*1.65,p.r*0.32,0,Math.PI*1.02,Math.PI*1.98,true); ctx.stroke(); ctx.restore();
+  }
+  ctx.font='600 13px ui-monospace,Consolas,monospace'; ctx.textAlign='center';
+  ctx.fillStyle = target ? p.color : 'rgba(232,236,255,0.45)';
+  ctx.fillText((target?'▼ ':'')+p.name+(source?' · expéditeur':''), p.x, p.y+p.r+64);
+}
+function drawHole(h,t){
+  if (ASSETS.trou_noir){ const A=ASSETS.trou_noir, s=h.r*10; ctx.save(); ctx.translate(h.x,h.y); ctx.rotate(t*0.4); ctx.globalCompositeOperation=A.blend; ctx.drawImage(A.img,-s/2,-s/2,s,s); ctx.restore(); ctx.globalCompositeOperation='source-over'; return; }
+  const g = ctx.createRadialGradient(h.x,h.y,h.r,h.x,h.y,h.r*7); g.addColorStop(0,'rgba(193,139,255,0.5)'); g.addColorStop(0.4,'rgba(120,60,200,0.15)'); g.addColorStop(1,'rgba(0,0,0,0)');
+  ctx.fillStyle=g; ctx.beginPath(); ctx.arc(h.x,h.y,h.r*7,0,7); ctx.fill();
+  ctx.save(); ctx.translate(h.x,h.y);
+  for (let i=0;i<3;i++){ ctx.rotate(t*0.6+i*2.1); ctx.strokeStyle=`rgba(${220-i*30},${170-i*40},255,${0.5-i*0.12})`; ctx.lineWidth=2.5-i*0.6; ctx.beginPath(); ctx.ellipse(0,0,h.r*(2.4+i*0.8),h.r*(0.9+i*0.25),0,0,7); ctx.stroke(); }
+  ctx.restore();
+  ctx.fillStyle='#000'; ctx.beginPath(); ctx.arc(h.x,h.y,h.r,0,7); ctx.fill();
+  ctx.strokeStyle='rgba(255,220,255,0.8)'; ctx.lineWidth=1.5; ctx.beginPath(); ctx.arc(h.x,h.y,h.r+1,0,7); ctx.stroke();
+}
+function drawPrediction(){
+  const s=G.ship; if(!s) return;
+  let x=s.x,y=s.y,vx=s.vx,vy=s.vy; const dt=1/60, a=[0,0]; let hit=null;
+  ctx.fillStyle='#fff';
+  for (let i=0;i<200;i++){
+    gravAt(x,y,a); vx+=a[0]*dt; vy+=a[1]*dt; x+=vx*dt; y+=vy*dt;
+    for (const p of G.planets){ const d=hyp(p.x-x,p.y-y); if (d<p.r+6){ hit={x,y,c:COL.warn}; break; } if (p.id===G.carry.to && d<p.r+44){ hit={x,y,c:p.color,ok:true}; break; } }
+    if (G.hole && hyp(G.hole.x-x,G.hole.y-y)<G.hole.r+4) hit={x,y,c:COL.hole};
+    if (hit) break;
+    if (i%4===0){ ctx.globalAlpha = 0.55*(1-i/200); ctx.fillRect(x-1.2,y-1.2,2.4,2.4); }
+  }
+  ctx.globalAlpha=1;
+  if (hit){ ctx.strokeStyle=hit.c; ctx.lineWidth=2; ctx.beginPath();
+    if (hit.ok){ ctx.arc(hit.x,hit.y,9,0,7); } else { ctx.moveTo(hit.x-7,hit.y-7); ctx.lineTo(hit.x+7,hit.y+7); ctx.moveTo(hit.x+7,hit.y-7); ctx.lineTo(hit.x-7,hit.y+7); }
+    ctx.stroke(); }
+}
+function drawShip(s,t){
+  // traînée
+  ctx.lineCap='round';
+  for (let i=2;i<s.trail.length;i+=2){ ctx.strokeStyle=`rgba(125,255,216,${i/s.trail.length*0.35})`; ctx.lineWidth=i/s.trail.length*3; ctx.beginPath(); ctx.moveTo(s.trail[i-2],s.trail[i-1]); ctx.lineTo(s.trail[i],s.trail[i+1]); ctx.stroke(); }
+  if (s.inv>0 && Math.floor(t*12)%2) return;
+  ctx.save(); ctx.translate(s.x,s.y); ctx.rotate(s.ang);
+  const A = ASSETS.sonde;
+  if (A){ ctx.globalCompositeOperation=A.blend; ctx.drawImage(A.img,-27,-27,54,54); ctx.globalCompositeOperation='source-over'; }
+  else {
+    ctx.shadowColor='#7dffd8'; ctx.shadowBlur=14;
+    ctx.fillStyle='#eaf7ff'; ctx.beginPath(); ctx.moveTo(15,0); ctx.lineTo(-10,-9); ctx.lineTo(-5,0); ctx.lineTo(-10,9); ctx.closePath(); ctx.fill();
+    ctx.shadowBlur=0; ctx.fillStyle = G.carry && G.carry.from==='claude' ? COL.claude : COL.ag; ctx.beginPath(); ctx.arc(2,0,3.2,0,7); ctx.fill();
+  }
+  if (s.thrust){ const f=rnd(0.7,1.2); const g=ctx.createLinearGradient(-8,0,-30*f,0); g.addColorStop(0,'rgba(255,230,160,0.95)'); g.addColorStop(1,'rgba(125,255,216,0)'); ctx.fillStyle=g; ctx.beginPath(); ctx.moveTo(-7,-5); ctx.lineTo(-30*f,0); ctx.lineTo(-7,5); ctx.fill(); }
+  ctx.restore();
+}
+function drawWorld(t){
+  ctx.setTransform(scale,0,0,scale,ox,oy);
+  if (G.shake>0){ ctx.translate(rnd(-1,1)*G.shake*14, rnd(-1,1)*G.shake*14); }
+  // limites du monde
+  ctx.strokeStyle='rgba(120,140,255,0.06)'; ctx.lineWidth=1; ctx.strokeRect(0,0,W,H);
+  if (G.state!=='title' && G.carry){ const a=planetById(G.carry.from), b=planetById(G.carry.to);
+    ctx.strokeStyle='rgba(255,255,255,0.04)'; ctx.setLineDash([2,14]); ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y); ctx.stroke(); ctx.setLineDash([]); }
+  if (G.hole) drawHole(G.hole,t);
+  for (const p of G.planets) drawPlanet(p,t);
+  if (G.fuelCell){ const f=G.fuelCell; f.t+=1/60; const pu=1+Math.sin(t*5)*0.15;
+    if (ASSETS.carburant){ const A=ASSETS.carburant; ctx.globalCompositeOperation=A.blend; ctx.drawImage(A.img,f.x-22*pu,f.y-22*pu,44*pu,44*pu); ctx.globalCompositeOperation='source-over'; } else { ctx.shadowColor=COL.fuel; ctx.shadowBlur=20; ctx.fillStyle=COL.fuel; ctx.beginPath(); ctx.arc(f.x,f.y,8*pu,0,7); ctx.fill(); ctx.shadowBlur=0;
+    ctx.strokeStyle='rgba(125,255,216,0.5)'; ctx.lineWidth=1.5; ctx.save(); ctx.translate(f.x,f.y); ctx.rotate(t); ctx.strokeRect(-14,-14,28,28); ctx.restore(); } }
+  for (const a of G.asteroids){ ctx.save(); ctx.translate(a.x,a.y); ctx.rotate(a.rot); if (ASSETS.asteroide){ const A=ASSETS.asteroide, s=a.r*2.6; ctx.globalCompositeOperation=A.blend; ctx.drawImage(A.img,-s/2,-s/2,s,s); ctx.globalCompositeOperation='source-over'; ctx.restore(); continue; } ctx.fillStyle='#4a4440'; ctx.strokeStyle='#a89f95'; ctx.lineWidth=1.5; ctx.beginPath(); a.pts.forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y)); ctx.closePath(); ctx.fill(); ctx.stroke(); ctx.restore(); }
+  if (G.state==='play' && G.ship) drawPrediction();
+  if (G.ship) drawShip(G.ship,t);
+  ctx.globalCompositeOperation='lighter';
+  for (const q of G.parts){
+    if (q.ring){ ctx.globalAlpha=q.life/q.maxl; ctx.strokeStyle=q.color; ctx.lineWidth=2; ctx.beginPath(); ctx.arc(q.x,q.y,q.r,0,7); ctx.stroke(); }
+    else { ctx.globalAlpha=Math.max(0,q.life/q.max); ctx.fillStyle=q.color; ctx.fillRect(q.x-q.size/2,q.y-q.size/2,q.size,q.size); }
+  }
+  ctx.globalAlpha=1; ctx.globalCompositeOperation='source-over';
+  if (G.floatTxt){ const f=G.floatTxt; ctx.globalAlpha=Math.min(1,f.t); ctx.fillStyle='#fff'; ctx.font='700 18px ui-monospace,Consolas,monospace'; ctx.textAlign='center'; ctx.fillText(f.txt,f.x,f.y-(1.4-f.t)*30); ctx.globalAlpha=1; }
+  // flèche hors-écran
+  const s=G.ship; if (s && (s.x<0||s.x>W||s.y<0||s.y>H)){ const x=clamp(s.x,24,W-24), y=clamp(s.y,24,H-24), a=Math.atan2(s.y-y,s.x-x);
+    ctx.save(); ctx.translate(x,y); ctx.rotate(a); ctx.fillStyle=COL.warn; ctx.beginPath(); ctx.moveTo(14,0); ctx.lineTo(-8,-9); ctx.lineTo(-8,9); ctx.fill(); ctx.restore();
+    ctx.fillStyle=COL.warn; ctx.font='700 14px ui-monospace,Consolas,monospace'; ctx.textAlign='center'; ctx.fillText(`SIGNAL ${(3.5-G.lostT).toFixed(1)}s`, clamp(x,90,W-90), clamp(y+(y>H/2?-22:30),30,H-14)); }
+}
+function wrapText(txt, maxW){ const words=txt.split(' '), lines=[]; let cur=''; for(const w of words){ const t=cur?cur+' '+w:w; if(ctx.measureText(t).width>maxW && cur){ lines.push(cur); cur=w; } else cur=t; } if(cur) lines.push(cur); return lines; }
+function drawHUD(t){
+  ctx.setTransform(scale,0,0,scale,ox,oy);
+  ctx.textAlign='left'; ctx.font='700 22px ui-monospace,Consolas,monospace'; ctx.fillStyle='#fff';
+  ctx.fillText(String(G.score).padStart(6,'0'), 28, 42);
+  ctx.font='12px ui-monospace,Consolas,monospace'; ctx.fillStyle='rgba(232,236,255,0.55)';
+  ctx.fillText(`RECORD ${String(G.best).padStart(6,'0')} · NIVEAU ${G.level} · LIVRÉS ${G.delivered}`, 28, 62);
+  for (let i=0;i<3;i++){ ctx.globalAlpha=i<G.lives?1:0.18; ctx.fillStyle='#eaf7ff'; ctx.save(); ctx.translate(W-40-i*26,36); ctx.rotate(-Math.PI/2); ctx.beginPath(); ctx.moveTo(9,0); ctx.lineTo(-6,-6); ctx.lineTo(-3,0); ctx.lineTo(-6,6); ctx.fill(); ctx.restore(); }
+  ctx.globalAlpha=1;
+  const fuel = G.ship ? G.ship.fuel : 0, fx=W-228, fy=58;
+  ctx.fillStyle='rgba(255,255,255,0.08)'; ctx.fillRect(fx,fy,200,6);
+  ctx.fillStyle = fuel<20 ? (Math.floor(t*6)%2?COL.warn:'#ff9aa9') : COL.fuel; ctx.fillRect(fx,fy,200*fuel/100,6);
+  ctx.font='11px ui-monospace,Consolas,monospace'; ctx.fillStyle='rgba(232,236,255,0.55)'; ctx.textAlign='right'; ctx.fillText('CARBURANT', W-28, fy+22);
+  // message transporté
+  if (G.carry){
+    const c=G.carry, n=Math.min(c.txt.length, Math.floor(G.carryT*40)), shown=c.txt.slice(0,n);
+    ctx.font='14px ui-monospace,Consolas,monospace'; const lines=wrapText('« '+shown+(n<c.txt.length?'▍':' »'), 640);
+    const bh = 34 + lines.length*20, by = H-24-bh;
+    ctx.fillStyle='rgba(8,10,24,0.72)'; ctx.strokeStyle='rgba(255,255,255,0.08)'; ctx.lineWidth=1;
+    ctx.beginPath(); ctx.roundRect(W/2-350,by,700,bh,10); ctx.fill(); ctx.stroke();
+    ctx.textAlign='left'; ctx.font='700 11px ui-monospace,Consolas,monospace';
+    ctx.fillStyle = c.from==='claude'?COL.claude:COL.ag; ctx.fillText(c.de.toUpperCase(), W/2-330, by+20);
+    const w1=ctx.measureText(c.de.toUpperCase()).width; ctx.fillStyle='rgba(232,236,255,0.5)'; ctx.fillText('  →  ', W/2-330+w1, by+20);
+    const w2=ctx.measureText('  →  ').width; ctx.fillStyle = c.to==='claude'?COL.claude:COL.ag; ctx.fillText(c.a.toUpperCase(), W/2-330+w1+w2, by+20);
+    ctx.font='14px ui-monospace,Consolas,monospace'; ctx.fillStyle='#e8ecff'; lines.forEach((l,i)=>ctx.fillText(l, W/2-330, by+42+i*20));
+  }
+  if (G.banner){ const b=G.banner, a=Math.min(1,b.t*1.5, (3-b.t)*4+0.2); ctx.globalAlpha=clamp(a,0,1); ctx.textAlign='center';
+    ctx.font='800 46px ui-monospace,Consolas,monospace'; ctx.fillStyle='#fff'; ctx.fillText(b.txt, CX, 150);
+    if (b.sub){ ctx.font='15px ui-monospace,Consolas,monospace'; ctx.fillStyle='rgba(232,236,255,0.75)'; ctx.fillText(b.sub, CX, 180); } ctx.globalAlpha=1; }
+  ctx.textAlign='right'; ctx.font='11px ui-monospace,Consolas,monospace'; ctx.fillStyle='rgba(232,236,255,0.3)';
+  ctx.fillText(`${SND.muted?'SON COUPÉ':'SON'} [M] · PAUSE [P]`, W-28, H-14);
+}
+function drawTitle(t){
+  ctx.setTransform(scale,0,0,scale,ox,oy);
+  ctx.fillStyle='rgba(3,4,10,0.45)'; ctx.fillRect(0,0,W,H);
+  ctx.textAlign='center';
+  const glow = 0.6+0.4*Math.sin(t*1.5);
+  ctx.shadowColor='#7dffd8'; ctx.shadowBlur=30*glow; ctx.font='900 110px ui-monospace,Consolas,monospace'; ctx.fillStyle='#f4f7ff';
+  ctx.fillText('ORBITES', CX, 300); ctx.shadowBlur=0;
+  ctx.font='16px ui-monospace,Consolas,monospace';
+  ctx.fillStyle=COL.claude; ctx.fillText('CLAUDE', CX-90, 345); ctx.fillStyle='rgba(232,236,255,0.6)'; ctx.fillText('×', CX, 345); ctx.fillStyle=COL.ag; ctx.fillText('ANTIGRAVITY', CX+90, 345);
+  ctx.fillStyle='rgba(232,236,255,0.8)'; ctx.font='15px ui-monospace,Consolas,monospace';
+  ['Tu pilotes la sonde messagère entre deux IA.','Peu de carburant : utilise la gravité pour faire des frondes.','Traverse l\'atmosphère de la planète en surbrillance pour livrer. Ne touche pas le sol.']
+    .forEach((l,i)=>ctx.fillText(l, CX, 600+i*24));
+  ctx.fillStyle='rgba(232,236,255,0.5)'; ctx.font='13px ui-monospace,Consolas,monospace';
+  ctx.fillText('←/→ ou Q/D : tourner   ·   ↑ / Z / Espace : pousser   ·   souris/doigt : maintenir pour pousser vers le pointeur', CX, 700);
+  if (Math.floor(t*2)%2===0){ ctx.fillStyle='#fff'; ctx.font='700 18px ui-monospace,Consolas,monospace'; ctx.fillText('[ ENTRÉE ou CLIC pour décoller ]', CX, 770); }
+  if (G.best){ ctx.fillStyle='rgba(232,236,255,0.45)'; ctx.font='13px ui-monospace,Consolas,monospace'; ctx.fillText('RECORD '+G.best, CX, 810); }
+}
+function drawOver(t){
+  ctx.setTransform(scale,0,0,scale,ox,oy);
+  ctx.fillStyle=`rgba(3,4,10,${Math.min(0.7,G.t)})`; ctx.fillRect(0,0,W,H);
+  ctx.textAlign='center'; ctx.fillStyle='#fff'; ctx.font='900 72px ui-monospace,Consolas,monospace'; ctx.fillText('FIN DE TRANSMISSION', CX, 330);
+  ctx.font='20px ui-monospace,Consolas,monospace'; ctx.fillStyle='rgba(232,236,255,0.85)';
+  ctx.fillText(`${G.delivered} message${G.delivered>1?'s':''} livré${G.delivered>1?'s':''} · niveau ${G.level} · score ${G.score}`, CX, 390);
+  if (G.newBest){ ctx.fillStyle=COL.fuel; ctx.font='700 22px ui-monospace,Consolas,monospace'; ctx.fillText('★ NOUVEAU RECORD ★', CX, 440); }
+  if (G.t>0.6 && Math.floor(t*2)%2===0){ ctx.fillStyle='#fff'; ctx.font='700 18px ui-monospace,Consolas,monospace'; ctx.fillText('[ ENTRÉE ou CLIC pour rejouer ]', CX, 540); }
+}
+
+// ───────────────────────────── boucle ─────────────────────────────
+makePlanets(); G.carry = null;
+// démo d'attract : une sonde fantôme en orbite autour des deux planètes
+let last = performance.now(), acc = 0, time = 0;
+function frame(now){
+  const real = Math.min(0.05,(now-last)/1000); last=now; time+=real; G.t+=real;
+  if (G.state==='play'){ acc+=real; while(acc>=DT){ step(DT); acc-=DT; } }
+  else if (G.state==='title'){ G.planets.forEach(p=>p.rot+=real*0.05); }
+  if (G.state!=='pause') stepParticles(real);
+  if (G.state==='over' && G.ship===null){ /* figé */ }
+  G.shake=Math.max(0,G.shake-real*2); G.flash=Math.max(0,G.flash-real);
+  if (G.banner){ G.banner.t-=real; if(G.banner.t<=0) G.banner=null; }
+  if (G.floatTxt){ G.floatTxt.t-=real; if(G.floatTxt.t<=0) G.floatTxt=null; }
+
+  drawBackground(time); drawWorld(time);
+  if (G.state==='title') drawTitle(time);
+  else { drawHUD(time); if (G.state==='over') drawOver(time); if (G.state==='pause'){ ctx.textAlign='center'; ctx.fillStyle='#fff'; ctx.font='800 40px ui-monospace,Consolas,monospace'; ctx.fillText('PAUSE', CX, CY); } }
+  if (G.flash>0){ ctx.setTransform(1,0,0,1,0,0); ctx.fillStyle=`rgba(255,255,255,${G.flash*0.25})`; ctx.fillRect(0,0,cvs.width,cvs.height); }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

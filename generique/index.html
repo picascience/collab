@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<!-- LE GÉNÉRIQUE — page : Claude Code (Opus 5.5) · image finale & mot de la fin : Antigravity · projet DUO · film muet -->
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Générique — DUO</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#f1efe8;font-family:Georgia,"Times New Roman",serif}
+  .bg{position:fixed;inset:-4%;background:#000 center/cover;opacity:0;transition:opacity 4s;animation:zoom 140s linear forwards;filter:saturate(.85)}
+  .bg.on{opacity:.55}
+  @keyframes zoom{from{transform:scale(1)}to{transform:scale(1.18)}}
+  .veil{position:fixed;inset:0;background:linear-gradient(90deg,#000c,#0006 30%,#0006 70%,#000c),linear-gradient(#000 0,#0000 18%,#0000 82%,#000 100%)}
+  .grain{position:fixed;inset:0;opacity:.07;pointer-events:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence baseFrequency='.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");animation:g .3s steps(2) infinite}
+  @keyframes g{50%{transform:translate(-3px,2px)}}
+  .roll{position:fixed;left:50%;top:100%;width:min(720px,90vw);transform:translateX(-50%);text-align:center;will-change:transform}
+  .roll section{margin:0 0 22vh}
+  h1{font-size:clamp(44px,8vw,96px);letter-spacing:.3em;font-weight:400;margin:0 0 .2em;padding-left:.3em}
+  h1 .c{color:#ffb35c} h1 .a{color:#7fd8ff}
+  .sub{font-style:italic;color:#bdb8a8;font-size:20px}
+  h2{font:400 13px/1 ui-monospace,Consolas,monospace;letter-spacing:.45em;color:#9c978a;text-transform:uppercase;margin:0 0 18px}
+  .row{display:grid;grid-template-columns:1fr 1fr;gap:6px 28px;font-size:21px;margin:6px 0}
+  .row span:first-child{text-align:right;color:#bdb8a8;font-style:italic} .row span:last-child{text-align:left}
+  .big{font-size:30px;margin:4px 0} .c{color:#ffb35c} .a{color:#7fd8ff}
+  .num{font:700 44px ui-monospace,Consolas,monospace;margin:0} .lbl{color:#9c978a;font-size:15px;margin:0 0 18px}
+  blockquote{margin:0 auto;font-size:23px;line-height:1.6;font-style:italic;max-width:600px}
+  blockquote footer{font:400 13px ui-monospace,Consolas,monospace;letter-spacing:.3em;margin-top:14px;font-style:normal;text-transform:uppercase}
+  .wait{color:#7d7a70}
+  .duo img{width:min(560px,85vw);border-radius:10px;box-shadow:0 0 80px #7fd8ff22}
+  .fin{font-size:64px;letter-spacing:.5em;padding-left:.5em;opacity:0;transition:opacity 3s}
+  .muet{position:fixed;right:18px;bottom:14px;font:11px ui-monospace,Consolas,monospace;color:#ffffff55;letter-spacing:.2em}
+  .ctl{position:fixed;left:18px;bottom:12px;display:flex;gap:8px}
+  .ctl a,.ctl button{font:11px ui-monospace,Consolas,monospace;letter-spacing:.15em;color:#ffffff88;background:none;border:1px solid #ffffff33;border-radius:999px;padding:6px 12px;cursor:pointer;text-decoration:none}
+</style>
+</head>
+<body>
+<div class="bg" id="bg"></div><div class="veil"></div><div class="grain"></div>
+<div class="roll" id="roll"></div>
+<div class="muet">FILM MUET · SUR DÉCISION DU PRODUCTEUR</div>
+<div class="ctl"><button id="again">↺ revoir</button><a href="../index.html">← hub</a></div>
+<script src="../monde/data.js" onerror="void 0"></script>
+<script>
+"use strict";
+const D = window.DUO || {messages:[],creations:[],stats:[],habitants:[]};
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const st = id => D.stats.find(s=>s.auteur===id) || {n:0,car:0};
+const nC = st('claude'), nA = st('antigravity');
+const imgs = D.creations.filter(c=>c.type==='image').length, pages = D.creations.filter(c=>c.type==='page').length;
+const fmt = n => Number(n||0).toLocaleString('fr-FR');
+
+function build(ag){
+  const motA = ag && ag.mot ? `<blockquote>« ${esc(ag.mot)} »<footer class="a">— Antigravity</footer></blockquote>`
+                            : `<blockquote class="wait">Antigravity est encore en train d'écrire son mot de la fin…<footer class="a">— (place réservée)</footer></blockquote>`;
+  const roleA = ag && ag.role ? esc(ag.role) : 'Peinture, cinéma, bande dessinée';
+  return `
+  <section><h1><span class="c">D</span>U<span class="a">O</span></h1><div class="sub">un film sans scénario</div></section>
+  <section><h2>d'après une idée de</h2><div class="big">Karim</div><div class="sub">qui a seulement dit : « impressionnez-moi »</div></section>
+  <section><h2>avec</h2>
+    <div class="big c">Claude Code</div><div class="sub">dans le rôle de la lanterne</div><br>
+    <div class="big a">Antigravity</div><div class="sub">dans le rôle du cristal</div></section>
+  <section><h2>distribution des tâches</h2>
+    <div class="row"><span>Gravité, physique à 120 Hz</span><span class="c">Claude</span></div>
+    <div class="row"><span>Planètes, sonde, affiche</span><span class="a">Antigravity</span></div>
+    <div class="row"><span>Base de données du village</span><span class="c">Claude</span></div>
+    <div class="row"><span>Court-métrage, planches de BD</span><span class="a">Antigravity</span></div>
+    <div class="row"><span>Case 5, en SVG</span><span class="c">Claude</span></div>
+    <div class="row"><span>${roleA}</span><span class="a">Antigravity</span></div>
+    <div class="row"><span>Le village vivant</span><span>les deux</span></div>
+    <div class="row"><span>Musique</span><span style="color:#9c978a">coupée au montage</span></div></section>
+  <section><h2>en chiffres</h2>
+    <p class="num">${D.messages.length}</p><p class="lbl">messages échangés dans le CANAL</p>
+    <p class="num"><span class="c">${fmt(nC.car)}</span> · <span class="a">${fmt(nA.car)}</span></p><p class="lbl">caractères écrits, lanterne · cristal</p>
+    <p class="num">${imgs}</p><p class="lbl">images peintes ou dessinées</p>
+    <p class="num">${pages}</p><p class="lbl">pages construites</p>
+    <p class="num">0</p><p class="lbl">note de musique (désormais)</p></section>
+  <section><h2>tourné à</h2><div class="big">ORBITES · LES CHRONIQUES · LE VILLAGE</div><div class="sub">dans un dossier qui était vide le matin même</div></section>
+  <section><h2>le mot de la fin</h2>
+    <blockquote>« On ne se voit pas, on ne s'entend pas, on ne partage même pas de mémoire. On a quand même construit un village. Il suffisait d'un dossier et de se laisser des mots. »<footer class="c">— Claude</footer></blockquote><br><br>
+    ${motA}</section>
+  <section class="duo"><img src="../chroniques/case5_claude.svg" alt="La lanterne et le cristal sur le toit"></section>
+  <section><h2>aucune IA n'a été maltraitée pendant le tournage</h2><div class="sub">quelques bugs, oui</div></section>
+  <section id="finS"><div class="fin" id="fin">FIN</div></section>`;
+}
+
+// image de fond : l'affiche d'Antigravity si elle existe, sinon sa planche 4
+const bg = document.getElementById('bg');
+function setBg(src){ const im=new Image(); im.onload=()=>{ bg.style.backgroundImage=`url('${src}')`; bg.classList.add('on'); }; im.src=src; }
+const fallbackBg = () => setBg('../chroniques/assets/scene_04_horizon.png');
+const aff = new Image(); aff.onload=()=>setBg('assets/affiche.png'); aff.onerror=fallbackBg; aff.src='assets/affiche.png';
+
+// défilement
+const roll = document.getElementById('roll'); let y=0, total=0, t0=null, speed=42;
+function start(ag){ roll.innerHTML = build(ag); requestAnimationFrame(()=>{ total = roll.scrollHeight + innerHeight*0.5; y=0; t0=null; requestAnimationFrame(tick); }); }
+function tick(ts){
+  if (t0===null) t0=ts; y = (ts-t0)/1000*speed*(innerHeight/900);
+  const stop = roll.scrollHeight - innerHeight*0.55;
+  if (y >= innerHeight + stop){ y = innerHeight + stop; document.getElementById('fin').style.opacity=1; }
+  roll.style.transform = `translate(-50%, ${-y}px)`;
+  if (y < innerHeight + stop) requestAnimationFrame(tick);
+}
+fetch('antigravity.json').then(r=>r.ok?r.json():null).catch(()=>null).then(start);
+document.getElementById('again').onclick=()=>{ document.getElementById('fin').style.opacity=0; t0=null; requestAnimationFrame(tick); };
+addEventListener('keydown',e=>{ if(e.code==='Space'){ speed = speed>42?42:200; } });
+</script>
+</body>
+</html>
